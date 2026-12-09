@@ -34,8 +34,8 @@ class PlacementState(TypedDict, total=False):
     customer_selection: Optional[str]
     validated_product: dict
     validated_products: Optional[list]
-    cart_item: dict | None = None
-    cart_items: list | None      
+    cart_item: dict | None
+    cart_items: list | None
     needs_clarification: bool
     final_response: Optional[str]
     run_status: Optional[str]
@@ -45,8 +45,7 @@ class PlacementState(TypedDict, total=False):
 
 def classify_query_node(state: PlacementState) -> PlacementState:
     # V1 scope: always treat the message as a natural-language catalog
-    # query. No separate "named product" branch yet — search_catalog()
-    # handles both via simple keyword matching.
+    # query. No separate "named product" branch yet.
     return state
 
 
@@ -58,8 +57,6 @@ def search_catalog_node(state: PlacementState) -> PlacementState:
         fallback_query = max(keywords, key=len, default="")
         if fallback_query:
             result = search_catalog(query=fallback_query)
-
-    print(f"[DEBUG] search_catalog result: {result}")
 
     if not result.get("success") or not result.get("products"):
         return {
@@ -77,8 +74,10 @@ def present_options_node(state: PlacementState) -> PlacementState:
     if state.get("error_code"):
         return state
 
-    products = state["catalog_results"][:5]
-    offered_ids = [p["product_id"] for p in products]
+    # F-2: slice deterministically in code — LLM receives exactly these products,
+    # not an advisory "up to 3". Prevents the model from deciding how many to show.
+    products = state["catalog_results"][:3]
+    valid_ids = {p["product_id"] for p in products}
 
     prompt = f"""
 [SYSTEM]
@@ -88,13 +87,14 @@ no markdown, no explanation outside the JSON.
 
 [CONTEXT]
 Customer message: {state["customer_message"]}
-Available products (do not invent any product not in this list):
+Available products (present ALL of these, in this exact order — do not omit any, do not add any):
 {json.dumps(products, indent=2)}
 
 [TASK]
-Present up to 3 of the most relevant products to the customer in a short,
-friendly message. Use only product_id values from the list above, in the same
-order as the products array. End your message by asking the customer to confirm which item they want by number or name before the order is placed. Do not place the order yet.
+Present all of the products above to the customer in a short, friendly message.
+Include every product_id from the list above — no more, no fewer.
+End your message by asking the customer to confirm which item they want by number
+or name before the order is placed. Do not place the order yet.
 
 [OUTPUT FORMAT]
 {{
@@ -118,7 +118,6 @@ order as the products array. End your message by asking the customer to confirm 
         }
 
     # Enforce: every product_id the LLM returned must be in the offered set
-    valid_ids = {p["product_id"] for p in products}
     for p in parsed.products:
         if p.product_id not in valid_ids:
             return {
@@ -126,6 +125,14 @@ order as the products array. End your message by asking the customer to confirm 
                 "error_code": "INVALID_PRODUCT_REFERENCE",
                 "error_message": f"LLM referenced unknown product_id {p.product_id}",
             }
+
+    # Enforce: LLM must have included at least one product
+    if not parsed.products:
+        return {
+            **state,
+            "error_code": "OUTPUT_VALIDATION_FAILED",
+            "error_message": "present_options_node returned zero products",
+        }
 
     return {
         **state,
@@ -155,9 +162,6 @@ def validate_selection_node(state: PlacementState) -> PlacementState:
     products_by_id = {
         product["product_id"]: product for product in state["catalog_results"]
     }
-    offered_products = [
-        products_by_id[pid] for pid in state["offered_product_ids"]
-    ]
     offered_ids = state.get("offered_product_ids") or []
     customer_reply = (state.get("customer_selection") or "").strip()
 
@@ -176,7 +180,7 @@ def validate_selection_node(state: PlacementState) -> PlacementState:
         return {
             **state,
             "validated_products": validated_products,
-            "validated_product": validated_products[0],  # keep singular for compat
+            "validated_product": validated_products[0],
             "needs_clarification": False,
         }
 
@@ -201,7 +205,10 @@ def validate_selection_node(state: PlacementState) -> PlacementState:
             "needs_clarification": False,
         }
 
-    # LLM maps reply to a single product
+    # F-11: prompt anchors the model to the customer's literal reply so the
+    # clarification message stays grounded ("I didn't understand your reply")
+    # rather than the model answering an unrelated question.
+    offered_products = [products_by_id[pid] for pid in offered_ids]
     prompt = f"""
 [SYSTEM]
 You are a customer support agent for TechMart.
@@ -213,9 +220,11 @@ Offered products (1-based numbering matches the order shown to the customer):
 Customer reply: {customer_reply}
 
 [TASK]
-Map the customer's reply to exactly one product_id from the list above.
-- If they name a product, pick a number, or say yes/confirm/first/second → map to the correct product_id, needs_clarification false.
-- If the intent is unclear → needs_clarification true, clarification_message explains the options.
+The customer was shown a list of products and asked to pick one.
+Their exact reply was: "{customer_reply}"
+Map their reply to exactly one product_id from the list above.
+- If they name a product, pick a number, or say yes/confirm/first/second → map to the correct product_id, set needs_clarification to false.
+- If their reply is NOT a product selection (a question, a new request, or anything other than choosing an item from the list) → set needs_clarification to true and set clarification_message to exactly: "I didn't understand your reply '{customer_reply}'. Please reply with the product name or number (e.g. 'option 1' or 'the headphones')."
 
 [OUTPUT FORMAT]
 {{
@@ -244,8 +253,8 @@ Map the customer's reply to exactly one product_id from the list above.
             "needs_clarification": True,
             "validated_products": None,
             "final_response": parsed.clarification_message.strip() or (
-                "Please choose one of the listed products by number or name. "
-                "I won't place the order until you confirm a specific item."
+                f"I didn't understand your reply '{customer_reply}'. "
+                "Please choose one of the listed products by number or name."
             ),
         }
 
@@ -263,8 +272,8 @@ Map the customer's reply to exactly one product_id from the list above.
         "needs_clarification": False,
     }
 
+
 def build_cart_response_node(state: PlacementState) -> PlacementState:
-    # Multi-add path
     if state.get("validated_products"):
         items = [
             {**p, "quantity": p.get("quantity", 1)}
@@ -284,7 +293,6 @@ def build_cart_response_node(state: PlacementState) -> PlacementState:
             "run_status": "completed",
         }
 
-    # Single-item path
     p = state["validated_product"]
     cart_item = {**p, "quantity": p.get("quantity", 1)}
     return {
@@ -298,6 +306,7 @@ def build_cart_response_node(state: PlacementState) -> PlacementState:
         ),
         "run_status": "completed",
     }
+
 
 def update_ticket_node(state: PlacementState) -> PlacementState:
     update_ticket(
@@ -370,6 +379,7 @@ def handle_error_node(state: PlacementState) -> PlacementState:
         (state["run_id"],),
     )
     return {**state, "final_response": safe_message}
+
 
 def route_after(state: PlacementState) -> str:
     return "handle_error_node" if state.get("error_code") else "continue"

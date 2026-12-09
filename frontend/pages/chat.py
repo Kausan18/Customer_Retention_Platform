@@ -177,10 +177,11 @@ def _handle_message(prompt: str) -> None:
         category = classify_intent(prompt)
         st.session_state["current_category"] = category
 
-    if st.session_state.get(session.AWAITING_CONFIRMATION, False):
-        _handle_add_to_cart(prompt)
-        return
-
+        if st.session_state.get(session.AWAITING_CONFIRMATION, False):
+            if _is_order_selection_reply(prompt):
+                _handle_add_to_cart(prompt)
+            return
+        # Not a product selection — clear the paused run and handle as a new intent.
         st.session_state[session.AWAITING_CONFIRMATION] = False
         st.session_state[session.CURRENT_RUN_ID] = None
         st.session_state[session.CURRENT_TICKET_ID] = None

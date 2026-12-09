@@ -1,3 +1,12 @@
+import importlib.util
+import sys
+from types import ModuleType
+
+if importlib.util.find_spec("sentence_transformers") is None:
+    _st = ModuleType("sentence_transformers")
+    _st.SentenceTransformer = type("SentenceTransformer", (), {})
+    sys.modules["sentence_transformers"] = _st
+
 from contextlib import nullcontext
 from unittest.mock import Mock
 

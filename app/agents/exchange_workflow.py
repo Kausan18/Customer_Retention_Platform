@@ -167,11 +167,21 @@ def explain_ineligible_node(state: ExchangeState) -> dict:
         ),
     }
 
+    message = messages.get(
+        error_code,
+        "This order is not eligible for an exchange under our exchange policy.",
+    )
+
+    # F-5: cite the retrieved policy passage — retrieve_policy_node already
+    # populated state["policy_passages"] earlier in this same graph run.
+    # Deterministic string append, no new LLM call.
+    passages = state.get("policy_passages") or []
+    if passages:
+        top = passages[0]
+        message = f"{message} (See {top['document']}:{top['section']}.)"
+
     return {
-        "final_response": messages.get(
-            error_code,
-            "This order is not eligible for an exchange under our exchange policy.",
-        ),
+        "final_response": message,
         "run_status": "completed",
         "error_code": None,
         "error_message": None,
@@ -442,7 +452,17 @@ def update_ticket_node(state: ExchangeState) -> dict:
     else:
         status = "resolved"
 
-    update_ticket(state["ticket_id"], status, final_response, state["customer_id"])
+    update_ticket(
+        state["ticket_id"],
+        status,
+        final_response,
+        state["customer_id"],
+        tool_results={
+            "payment": state.get("execution_result") or {},
+            "order": state.get("order") or {},
+        },
+        run_id=state["run_id"],
+    )
     log_event(
         state["run_id"],
         "system",
@@ -473,6 +493,7 @@ def handle_error_node(state: ExchangeState) -> dict:
         "escalated",
         state["final_response"],
         state["customer_id"],
+        run_id=state["run_id"],
     )
     log_event(state["run_id"], "system", "workflow_error",
               json.dumps({"error_code": error_code, "message": message}))

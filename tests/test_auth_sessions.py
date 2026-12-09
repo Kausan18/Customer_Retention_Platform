@@ -133,3 +133,49 @@ def test_approval_decision_uses_reviewer_session_identity(monkeypatch):
         params for query, params in execute_calls if "UPDATE approvals" in query
     )
     assert approval_update[0] == "R000001"
+
+
+def test_logout_route_invalidates_token(monkeypatch):
+    """Regression test for F-15: POST /auth/logout must actually invalidate the token.
+
+    Before the fix, `def logout(request):` had no type annotation so FastAPI
+    treated `request` as a required query parameter and returned 422 on every
+    call — tokens were never invalidated.
+    """
+    import importlib.util
+    import sys
+    from types import ModuleType
+
+    if importlib.util.find_spec("sentence_transformers") is None:
+        st_mod = ModuleType("sentence_transformers")
+        st_mod.SentenceTransformer = type("SentenceTransformer", (), {})
+        sys.modules["sentence_transformers"] = st_mod
+
+    from fastapi.testclient import TestClient
+    from app.auth.session import create_session, get_customer_id, _clear_all_sessions_for_testing
+    from app.main import app
+
+    _clear_all_sessions_for_testing()
+    token = create_session("C000001")
+    assert get_customer_id(token) is not None, "Token should be valid before logout"
+
+    client = TestClient(app)
+
+    # Call without auth header — should still return 200 (graceful no-op)
+    no_auth_response = client.post("/auth/logout")
+    assert no_auth_response.status_code == 200
+
+    # Call with the real token — must return 200 and invalidate it
+    logout_response = client.post(
+        "/auth/logout",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert logout_response.status_code == 200
+    assert logout_response.json() == {"status": "logged out"}
+
+    # Token must now be gone
+    assert get_customer_id(token) is None, (
+        "Token should be invalidated after POST /auth/logout"
+    )
+
+    _clear_all_sessions_for_testing()

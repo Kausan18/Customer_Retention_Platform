@@ -61,6 +61,7 @@ def search_catalog(
     if category:
         sql += " AND category = ?"
         params.append(category)
+
     keywords = list(dict.fromkeys(
         word for word in (query or "").lower().split()
         if word not in STOP_WORDS and len(word) > 2
@@ -91,8 +92,11 @@ def search_catalog(
         for r in rows
     ]
 
-        # If keyword search returned nothing, try matching query against category name directly
-    if not products and query:
+    # F-7: only run the category-name fallback when the caller did NOT supply
+    # category=. If a category was specified and keyword search returned nothing
+    # within it, that is a legitimate empty result — not a reason to search
+    # across all categories.
+    if not products and query and not category:
         query_lower = query.lower()
         category_rows = fetch_all(
             "SELECT id, name, category, price_minor FROM product_catalog "
@@ -116,6 +120,7 @@ def search_catalog(
     products = products[:5]
 
     return {"success": True, "products": products, "count": len(products)}
+
 
 def create_exchange_proposal(
     run_id: str,
@@ -332,6 +337,7 @@ def execute_approved_exchange(proposal_id: str, customer_id: str) -> dict:
         "tracking_id": tracking_id,
         "status": "exchange_created",
     }
+
 
 def place_order(
     customer_id: str,

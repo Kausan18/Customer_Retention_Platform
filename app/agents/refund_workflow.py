@@ -158,9 +158,13 @@ def explain_ineligible_node(state: RefundState) -> dict:
         ),
         "PAYMENT_NOT_PAID": "We don't have a completed payment on record for this order.",
         "ALREADY_REFUNDED": "This order has already been fully refunded.",
+        # F-3: reworded — the previous message promised a "return" flow that
+        # does not exist in V1 (no create_return_request tool). Point the
+        # customer to support instead of a nonexistent self-service path.
         "NO_RETURN_FOUND": (
-            "We haven't received a return request for this order yet. "
-            "Please initiate a return first."
+            "We don't have a return on record for this order yet. "
+            "Please contact our support team so they can arrange the return "
+            "before a refund can be processed."
         ),
         "RETURN_NOT_RECEIVED": (
             "Your return is still in transit. We'll process the refund once we receive it."
@@ -172,13 +176,22 @@ def explain_ineligible_node(state: RefundState) -> dict:
         "ORDER_NOT_FOUND": "We couldn't find that order on your account.",
         "NO_ORDER_FOUND": "We couldn't find that order on your account.",
     }
-    
-    
+
+    message = messages.get(
+        error_code,
+        "This order is not eligible for a refund under our refund policy.",
+    )
+
+    # F-5: cite the retrieved policy passage — retrieve_policy_node already
+    # populated state["policy_passages"] earlier in this same graph run.
+    # Deterministic string append, no new LLM call.
+    passages = state.get("policy_passages") or []
+    if passages:
+        top = passages[0]
+        message = f"{message} (See {top['document']}:{top['section']}.)"
+
     return {
-        "final_response": messages.get(
-            error_code,
-            "This order is not eligible for a refund under our refund policy.",
-        ),
+        "final_response": message,
         "run_status": "completed",
         "error_code": None,
         "error_message": None,
@@ -344,7 +357,14 @@ def update_ticket_node(state: RefundState) -> dict:
     else:
         status = "resolved"
 
-    update_ticket(state["ticket_id"], status, final_response, state["customer_id"])
+    update_ticket(
+        state["ticket_id"],
+        status,
+        final_response,
+        state["customer_id"],
+        tool_results={"payment": execution_result, "order": state.get("order") or {}},
+        run_id=state["run_id"],
+    )
     log_event(
         state["run_id"],
         "system",
@@ -363,7 +383,13 @@ def handle_error_node(state: RefundState) -> dict:
     error_code = state.get("error_code", "UNKNOWN_ERROR")
     message = state.get("error_message") or "An unexpected error occurred."
     note = f"Workflow error: {error_code}. {message}"
-    update_ticket(state["ticket_id"], "escalated", note, state["customer_id"])
+    update_ticket(
+        state["ticket_id"],
+        "escalated",
+        note,
+        state["customer_id"],
+        run_id=state["run_id"],
+    )
     log_event(
         state["run_id"],
         "system",
