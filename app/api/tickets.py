@@ -4,10 +4,12 @@ POST /tickets       — create a support ticket
 POST /tickets/{id}/runs — start a resolution workflow
 """
 
+import logging
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 
 from app.agents.order_status import order_status_graph
 from app.agents.order_tracking import order_tracking_graph
@@ -26,10 +28,58 @@ from app.agents.exchange_workflow import exchange_workflow_graph
 from app.agents.order_placement import order_placement_graph
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
+logger = logging.getLogger(__name__)
+
+
+class WorkflowRunRequest(BaseModel):
+    message: str | None = None
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+POLICY_QUESTION_KEYWORDS = (
+    "how can i",
+    "how do i",
+    "how to",
+    "what is your",
+    "what are your",
+    "tell me about",
+    "can you explain",
+    "do you offer",
+    "policy",
+    "refund policy",
+    "exchange policy",
+    "return policy",
+    "how long",
+    "how many days",
+    "eligible",
+    "damaged",
+    "shipping delay",
+    "rules",
+    "terms",
+    "process",
+    "procedure",
+    "window",
+)
+
+
+_REFUND_ACTION_PHRASES = (
+    "return my order",
+    "want to return",
+    "can i return",
+    "i want a refund",
+    "want a refund",
+    "get a refund",
+    "need a refund",
+)
+
+def _is_policy_question(message: str) -> bool:
+    message_lower = message.lower()
+    if any(phrase in message_lower for phrase in _REFUND_ACTION_PHRASES):
+        return False
+    return any(keyword in message_lower for keyword in POLICY_QUESTION_KEYWORDS)
 
 
 def _build_initial_refund_state(ticket: dict, run_id: str, customer_id: str) -> dict:
@@ -78,10 +128,6 @@ def _build_initial_exchange_state(ticket: dict, run_id: str, customer_id: str) -
 def _run_graph_and_update_status(
     graph, initial_state: dict, run_id: str, ticket_id: str
 ) -> None:
-    """
-    Invoke a LangGraph graph, check whether it paused at an interrupt or
-    completed, and update workflow_runs.status accordingly.
-    """
     run_data = fetch_one(
         "SELECT thread_id FROM workflow_runs WHERE id = ? AND ticket_id = ?",
         (run_id, ticket_id),
@@ -93,24 +139,18 @@ def _run_graph_and_update_status(
 
     try:
         result = graph.invoke(initial_state, config=config)
-        graph_state = graph.get_state(config)
-
-        if graph_state.next:
-            execute(
-                "UPDATE workflow_runs SET status = 'paused' WHERE id = ?",
-                (run_id,),
-            )
-        else:
-            error_code = result.get("error_code")
-            final_status = "failed" if error_code else "completed"
-            execute(
-                "UPDATE workflow_runs SET status = ?, completed_at = ? WHERE id = ?",
-                (final_status, datetime.now(timezone.utc).isoformat(), run_id),
-            )
+        print(f"[DEBUG graph] error_code={result.get('error_code')} error_message={result.get('error_message')} final_response={result.get('final_response')}")
     except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        completed_at = datetime.now(timezone.utc).isoformat()
         execute(
             "UPDATE workflow_runs SET status = 'failed', completed_at = ? WHERE id = ?",
-            (datetime.now(timezone.utc).isoformat(), run_id),
+            (completed_at, run_id),
+        )
+        execute(
+            "UPDATE tickets SET summary = ?, status = 'escalated', updated_at = ? WHERE id = ?",
+            (f"Workflow error: {exc}", completed_at, ticket_id),
         )
         audit.log_event(
             run_id=run_id,
@@ -118,7 +158,43 @@ def _run_graph_and_update_status(
             event_type="workflow_exception",
             payload={"error": str(exc)},
         )
+        return
 
+    graph_state = graph.get_state(config)
+    final_response = result.get("final_response") or ""
+    error_code = result.get("error_code")
+    completed_at = datetime.now(timezone.utc).isoformat()
+
+    if graph_state.next:
+        # Graph paused at interrupt — waiting for reviewer
+        execute(
+            "UPDATE workflow_runs SET status = 'paused' WHERE id = ?",
+            (run_id,),
+        )
+        execute(
+            "UPDATE tickets SET summary = ?, updated_at = ? WHERE id = ?",
+            (final_response, completed_at, ticket_id),
+        )
+    elif error_code:
+        # Graph completed but hit a business rule error (ineligible, missing data etc)
+        execute(
+            "UPDATE workflow_runs SET status = 'failed', completed_at = ? WHERE id = ?",
+            (completed_at, run_id),
+        )
+        execute(
+            "UPDATE tickets SET summary = ?, status = 'resolved', updated_at = ? WHERE id = ?",
+            (final_response, completed_at, ticket_id),
+        )
+    else:
+        # Graph completed successfully
+        execute(
+            "UPDATE workflow_runs SET status = 'completed', completed_at = ? WHERE id = ?",
+            (completed_at, run_id),
+        )
+        execute(
+            "UPDATE tickets SET summary = ?, status = 'resolved', updated_at = ? WHERE id = ?",
+            (final_response, completed_at, ticket_id),
+        )
 
 # ---------------------------------------------------------------------------
 # POST /tickets
@@ -189,14 +265,60 @@ def create_ticket(
 # POST /tickets/{ticket_id}/runs
 # ---------------------------------------------------------------------------
 
-def run_workflow(ticket: dict, run_id: str, customer_id: str) -> dict | None:
+def run_workflow(
+    ticket: dict,
+    run_id: str,
+    customer_id: str,
+    thread_id: str,
+) -> dict | None:
     """
     Dispatches to the correct LangGraph workflow based on ticket category.
-    order_tracking and order_status run synchronously via graph.invoke()
-    and complete within the request. Refund and exchange may pause while
-    waiting for reviewer approval.
+    Policy questions and order lookups complete synchronously. Refund and
+    exchange may pause while waiting for reviewer approval.
     """
+    message = ticket.get("summary") or ticket.get("message", "")
     category = ticket["category"]
+    if category != "policy" and _is_policy_question(message):
+        from app.main import answer_policy_question
+
+        final_response = answer_policy_question(message)
+        completed_at = datetime.now(timezone.utc).isoformat()
+        execute(
+            "UPDATE tickets SET summary = ?, status = 'resolved', updated_at = ? WHERE id = ?",
+            (final_response, completed_at, ticket["id"]),
+        )
+        execute(
+            "UPDATE workflow_runs SET status = 'completed', completed_at = ? WHERE id = ?",
+            (completed_at, run_id),
+        )
+        return {
+            "run_status": "completed",
+            "final_response": final_response,
+        }
+
+    if category == "policy":
+        from app.main import answer_policy_question
+
+        response = answer_policy_question(ticket.get("summary") or "")
+        completed_at = _now_iso()
+        execute(
+            "UPDATE tickets SET status='resolved', summary=? WHERE id=?",
+            (response, ticket["id"]),
+        )
+        execute(
+            "UPDATE workflow_runs SET status='completed', completed_at=? WHERE id=?",
+            (completed_at, run_id),
+        )
+        audit.log_event(
+            run_id=run_id,
+            actor=customer_id,
+            event_type="workflow_completed",
+            payload={"category": "policy"},
+        )
+        return {
+            "status": "completed",
+            "final_response": response,
+        }
 
     if category in ("order_tracking", "order_status"):
         initial_state = {
@@ -252,10 +374,11 @@ def run_workflow(ticket: dict, run_id: str, customer_id: str) -> dict | None:
             "customer_id": customer_id,
             "customer_message": ticket["summary"] or ticket.get("message", ""),
         }
-        config = {"configurable": {"thread_id": run_id}}
+        config = {"configurable": {"thread_id": thread_id}}
         try:
             result = order_placement_graph.invoke(initial_state, config=config)
         except Exception as e:
+            logger.exception("Order placement graph failed for run %s", run_id)
             execute(
                 "UPDATE workflow_runs SET status = 'failed' WHERE id = ?",
                 (run_id,),
@@ -268,9 +391,12 @@ def run_workflow(ticket: dict, run_id: str, customer_id: str) -> dict | None:
                 run_id=run_id,
                 actor="system",
                 event_type="workflow_error",
-                payload=str(e),
+                payload={"error_type": type(e).__name__},
             )
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(
+                status_code=500,
+                detail="Order placement workflow failed.",
+            ) from e
 
         # The graph pauses at await_confirmation_node via interrupt().
         # LangGraph surfaces this as an __interrupt__ key in the result.
@@ -302,6 +428,7 @@ def run_workflow(ticket: dict, run_id: str, customer_id: str) -> dict | None:
 def start_run(
     ticket_id: str,
     customer_id: str = Depends(require_session),
+    body: WorkflowRunRequest | None = None,
 ) -> WorkflowRunResponse:
     """
     Start a resolution workflow for a ticket.
@@ -321,19 +448,55 @@ def start_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Ticket not found or does not belong to this customer.",
         )
-
-    intent_result = validate_intent(ticket["category"], ticket["summary"] or "")
-    if intent_result.action == "BLOCK":
+    if ticket["category"] == "damaged":
         raise HTTPException(
-            status_code=400,
-            detail={"blocked": True, "reason": intent_result.reason},
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Damaged-item tickets are handled by support without a workflow.",
         )
 
-    if ticket["status"] not in ("open", "in_progress"):
+    request_message = body.message.strip() if body and body.message else None
+    if request_message:
+        decision = inspect_request(request_message, customer_id)
+        if decision.action == "BLOCK":
+            raise HTTPException(
+                status_code=400,
+                detail={"blocked": True, "reason": decision.reason},
+            )
+        run_message = decision.text
+    else:
+        run_message = ticket.get("summary") or ticket.get("message", "")
+
+    policy_category = ticket["category"] == "policy"
+    policy_question = (
+        not policy_category and _is_policy_question(run_message)
+    )
+    if not policy_question and not policy_category:
+        intent_result = validate_intent(ticket["category"], run_message)
+        if intent_result.action == "BLOCK":
+            raise HTTPException(
+                status_code=400,
+                detail={"blocked": True, "reason": intent_result.reason},
+            )
+
+    reopening_order_ticket = (
+        ticket["category"] == "order_placement"
+        and ticket["status"] == "resolved"
+        and bool(request_message)
+    )
+    if ticket["status"] not in ("open", "in_progress") and not reopening_order_ticket:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Ticket is already in status '{ticket['status']}'.",
         )
+
+    if request_message:
+        ticket_status = "open" if reopening_order_ticket else ticket["status"]
+        execute(
+            "UPDATE tickets SET summary = ?, status = ?, updated_at = ? WHERE id = ?",
+            (run_message, ticket_status, _now_iso(), ticket_id),
+        )
+        ticket["summary"] = run_message
+        ticket["status"] = ticket_status
 
     run_id = f"run_{uuid.uuid4().hex[:8]}"
     thread_id = str(uuid.uuid4())
@@ -359,7 +522,37 @@ def start_run(
         payload={"ticket_id": ticket_id, "category": ticket["category"]},
     )
 
-    run_workflow(ticket, run_id, customer_id)
+    if policy_question:
+        # Import locally because app.main imports this router during initialization.
+        from app.main import answer_policy_question
+
+        policy_answer = answer_policy_question(ticket["summary"] or "")
+        completed_at = _now_iso()
+        execute(
+            "UPDATE tickets SET summary = ?, status = 'resolved', updated_at = ? WHERE id = ?",
+            (policy_answer, completed_at, ticket["id"]),
+        )
+        execute(
+            "UPDATE workflow_runs SET status = 'completed', completed_at = ? WHERE id = ?",
+            (completed_at, run_id),
+        )
+        audit.log_event(
+            run_id=run_id,
+            actor=ticket["customer_id"],
+            event_type="workflow_completed",
+            payload={"method": "policy_rag"},
+        )
+        return WorkflowRunResponse(
+            run_id=run_id,
+            ticket_id=ticket["id"],
+            thread_id=thread_id,
+            status="completed",
+            started_at=now,
+            completed_at=completed_at,
+            final_response=policy_answer,
+        )
+
+    workflow_result = run_workflow(ticket, run_id, customer_id, thread_id)
     run_data = fetch_one(
         "SELECT status, completed_at FROM workflow_runs WHERE id = ?",
         (run_id,),
@@ -377,4 +570,9 @@ def start_run(
         status=run_data["status"],
         started_at=now,
         completed_at=run_data["completed_at"],
+        final_response=(
+            workflow_result.get("final_response")
+            if policy_category and workflow_result
+            else None
+        ),
     )
