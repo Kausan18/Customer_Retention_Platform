@@ -5,12 +5,15 @@ from unittest.mock import Mock, patch
 import pytest
 import requests
 
-from app.db.database import execute, fetch_all
+from app.db.database import execute, fetch_all, fetch_one
 from frontend.pages import chat
 from frontend.utils import session
+import pytest
+
+pytestmark = pytest.mark.integration
 
 
-BASE_URL = "http://localhost:8080"
+BASE_URL = "http://localhost:8000"
 CUSTOMER_ID = "C000001"
 CUSTOMER_PIN = "1234"
 
@@ -98,6 +101,12 @@ def test_second_item_reuses_existing_ticket(customer_session):
         timeout=60,
     )
     assert selection_response.status_code == 200, selection_response.text
+    error_event = fetch_one(
+        "SELECT payload FROM audit_events WHERE run_id = ? AND event_type = 'workflow_error' "
+        "ORDER BY created_at DESC LIMIT 1",
+        (first_run_id,),
+    )
+    print("DEBUG WORKFLOW_ERROR AUDIT:", error_event)
     assert selection_response.json()["status"] == "completed"
 
     completed_run = _poll_run(headers, first_run_id, "completed")

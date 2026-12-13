@@ -96,8 +96,10 @@ def _matches_any(text: str, keywords: tuple[str, ...]) -> bool:
 
 def _is_order_selection_reply(text: str) -> bool:
     normalized_text = _normalize_text(text)
-    return normalized_text in _ORDER_SELECTION_REPLIES or bool(
-        re.fullmatch(r"(?:option|choice|number)\s+\d+", normalized_text)
+    return (
+        normalized_text in _ORDER_SELECTION_REPLIES
+        or bool(re.fullmatch(r"(?:option|choice|number)\s+\d+", normalized_text))
+        or _matches_any(text, _CART_ADDITION_KEYWORDS)
     )
 
 
@@ -180,7 +182,7 @@ def _handle_message(prompt: str) -> None:
         if st.session_state.get(session.AWAITING_CONFIRMATION, False):
             if _is_order_selection_reply(prompt):
                 _handle_add_to_cart(prompt)
-            return
+                return
         # Not a product selection — clear the paused run and handle as a new intent.
         st.session_state[session.AWAITING_CONFIRMATION] = False
         st.session_state[session.CURRENT_RUN_ID] = None
@@ -190,10 +192,10 @@ def _handle_message(prompt: str) -> None:
 
         if category == "greeting":
             session.add_message(
-            "assistant",
-            "Hi! I can help you with orders, refunds, exchanges, tracking, or product questions. What do you need?",
-        )
-        return
+                "assistant",
+                "Hi! I can help you with orders, refunds, exchanges, tracking, or product questions. What do you need?",
+            )
+            return
 
     if category == "policy":
         from app.tools.policy_tools import search_policy_tool
@@ -290,6 +292,11 @@ def _handle_message(prompt: str) -> None:
         _handle_placement_pause(result)
     elif status == "paused" and category in ("refund", "exchange"):
         _handle_approval_pause(result)
+    elif status == "completed":
+        session.add_message(
+            "assistant",
+            result.get("final_response") or "Your request is complete.",
+        )
     elif status == "failed":
         session.add_message(
             "assistant",

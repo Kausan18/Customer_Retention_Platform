@@ -6,7 +6,9 @@ import requests
 from app.db.database import execute, fetch_all, fetch_one
 
 
-BASE_URL = "http://localhost:8080"
+pytestmark = pytest.mark.integration
+
+BASE_URL = "http://localhost:8000"
 CUSTOMER_PIN = "1234"
 
 
@@ -23,6 +25,19 @@ def cleanup_api_data():
         )
         for run in runs:
             execute("DELETE FROM audit_events WHERE run_id = ?", (run["id"],))
+            proposals = fetch_all(
+                "SELECT id FROM action_proposals WHERE run_id = ?", (run["id"],)
+            )
+            for proposal in proposals:
+                execute(
+                    "DELETE FROM approvals WHERE proposal_id = ?", (proposal["id"],)
+                )
+                execute(
+                    "DELETE FROM refunds WHERE proposal_id = ?", (proposal["id"],)
+                )
+            execute(
+                "DELETE FROM action_proposals WHERE run_id = ?", (run["id"],)
+            )
         execute("DELETE FROM workflow_runs WHERE ticket_id = ?", (ticket_id,))
         execute(
             "DELETE FROM audit_events "
@@ -92,15 +107,25 @@ def _poll_until_completed_or_failed(headers, run_id, timeout_seconds=15):
 
 
 def test_ineligible_refund_returns_policy_message_not_error(cleanup_api_data):
-    debug_response = requests.get(
-        f"{BASE_URL}/debug/eligible-refund",
-        timeout=10,
+    order = fetch_one(
+        """
+        SELECT o.customer_id
+        FROM orders o
+        JOIN payments p ON p.order_id = o.id
+        WHERE o.status = 'delivered'
+          AND p.status IN ('paid', 'partially_refunded')
+          AND datetime(o.delivered_at) > datetime('now', '-30 days')
+          AND NOT EXISTS (
+              SELECT 1 FROM returns r WHERE r.order_id = o.id
+          )
+        ORDER BY o.delivered_at DESC
+        LIMIT 1
+        """
     )
-    if debug_response.status_code == 404:
-        pytest.skip("no eligible order")
-    assert debug_response.status_code == 200, debug_response.text
+    if order is None:
+        pytest.skip("no ineligible order")
 
-    customer_id = debug_response.json()["customer_id"]
+    customer_id = order["customer_id"]
     headers = _login(customer_id, cleanup_api_data)
     run_id = _start_refund_run(
         headers,

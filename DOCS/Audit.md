@@ -368,3 +368,38 @@ A paused run currently requires polling `GET /runs/{id}`. For Next.js, either ke
 - The three-specialist supervisor graph restructure
 - Fine-tuning or prompt-template (Template A/B) rework for natural-language response quality — separate workstream, doesn't block anything above
 - Server-Sent Events for run status (nice-to-have for Next.js, not required)
+
+
+## 2. Consolidated fix list — FINAL STATUS (updated 2026-12-13, post Day 3)
+
+| Finding | Files changed | Status |
+|---|---|---|
+| F-1 | `frontend/pages/chat.py`, `app/agents/router.py` | ✅ Resolved (regressed once during sprint, re-fixed and verified — see build_log.md Session 18) |
+| F-2 | `app/agents/order_placement.py` | ✅ Resolved |
+| F-3 | `app/agents/router.py`, `app/agents/refund_workflow.py`, `app/tools/order_tools.py` | ✅ Resolved (cheap fix: reworded message) |
+| F-4 | `app/tools/ticket_tools.py` | ✅ Resolved — verified `ground_response()` called unconditionally, safe fallback + audit on BLOCK |
+| F-5 | `app/agents/refund_workflow.py`, `app/agents/exchange_workflow.py` | ✅ Resolved |
+| F-6 | deleted `frontend/utils/detect_category.py`, `tests/test_detect_category.py` | ✅ Resolved |
+| F-7 | `app/tools/catalog_tools.py` | ✅ Resolved |
+| F-8 | `tests/integration/` (new dir), `pyproject.toml`, new `test_cross_work_flow_session.py` | ✅ Resolved |
+| F-9 | — | ⏸ Deferred to V2 (full conversation-session layer) |
+| F-10 | `frontend/pages/chat.py` | ✅ Resolved (extended: `_CART_ADDITION_KEYWORDS` wired in) |
+| F-11 | `app/agents/order_placement.py` | ✅ Resolved |
+| F-12 | `app/auth/session.py`, `frontend/utils/session.py`, `tests/test_tools.py` (deleted), `tests/test_workflows.py` (deleted), `tests/test_eligibility.py` → `scripts/check_eligibility.py` | ✅ Resolved |
+| F-15 | `app/main.py` | ✅ Resolved |
+| F-16 | `app/main.py` | ✅ Resolved |
+
+**16 of 16 findings resolved or explicitly deferred. Zero open blockers
+for V2.**
+
+### Additional fixes made during the Day 3 sprint, not originally in this audit
+See build_log.md Session 18, Step 5, for full detail:
+1. `conftest.py` — Gemini `.env` loading in pytest processes
+2. Two test cleanup fixtures — FK constraint ordering
+3. `app/schemas/workflow_state.py` — `OrderConfirmationOutput` null tolerance (genuine latent prod bug)
+4. `tests/test_schema_redesign.py` — catalog count test-fixture exclusion
+
+None of these required schema changes or conflict with the planned V2
+architecture (PostgreSQL migration, pgvector, 3-specialist supervisor
+graph, idempotency persistence). Confirms Section 3's original conclusion
+still holds: V2 work is additive on top of a corrected V1, not a rework.

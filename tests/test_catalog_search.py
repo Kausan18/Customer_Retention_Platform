@@ -138,7 +138,7 @@ class CatalogSearchTests(unittest.TestCase):
                 config=config,
             )
             self.assertIn(
-                "End your message by asking the customer to confirm which item they want by number or name before the order is placed. Do not place the order yet.",
+                "End your message by asking the customer to confirm which item they want by number\nor name before the order is placed. Do not place the order yet.",
                 call_gemini.call_args_list[0].args[0],
             )
             self.assertIn("__interrupt__", clarification_result)
@@ -147,7 +147,7 @@ class CatalogSearchTests(unittest.TestCase):
                 clarification_result["__interrupt__"][0].value["message"],
             )
             self.assertIn(
-                'If they ask a question, say "only one?"',
+                'Their exact reply was: "only one?"',
                 call_gemini.call_args_list[1].args[0],
             )
 

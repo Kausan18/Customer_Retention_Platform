@@ -1,6 +1,6 @@
 """Define Streamlit session-state keys and user and cart helpers."""
 
-from datetime import datetime
+from datetime import datetime,timezone
 from typing import Literal
 
 import streamlit as st
@@ -95,7 +95,7 @@ def init_session_state() -> None:
             st.session_state[key] = default.copy() if isinstance(default, list) else default
 
     if SESSION_START_TIME not in st.session_state:
-        st.session_state[SESSION_START_TIME] = datetime.utcnow().isoformat()
+        st.session_state[SESSION_START_TIME] = datetime.now(timezone.utc).isoformat()
 
 
 def set_user(token: str, customer_id: str, role: str, name: str) -> None:
@@ -103,7 +103,7 @@ def set_user(token: str, customer_id: str, role: str, name: str) -> None:
     st.session_state[CUSTOMER_ID] = customer_id
     st.session_state[ROLE] = role
     st.session_state[NAME] = name
-    st.session_state[SESSION_START_TIME] = datetime.utcnow().isoformat()
+    st.session_state[SESSION_START_TIME] = datetime.now(timezone.utc).isoformat()
 
 
 def save_current_session_to_history() -> None:

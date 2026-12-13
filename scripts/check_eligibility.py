@@ -19,6 +19,10 @@ from __future__ import annotations
 
 import sys
 from datetime import datetime, timedelta
+from pathlib import Path
+
+# Allow direct execution from the repository root or this script's directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.db.database import fetch_one, fetch_all
 from app.services.eligibility import (

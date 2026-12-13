@@ -9,7 +9,7 @@ FastAPI endpoints import require_session as a Depends() dependency.
 """
 
 import secrets
-from datetime import datetime
+from datetime import datetime,timezone
 from fastapi import Request, HTTPException, status
 
 # token → {"customer_id": str, "role": str, "created_at": str}
@@ -22,7 +22,7 @@ def create_session(customer_id: str, role: str = "customer") -> str:
     _sessions[token] = {
         "customer_id": customer_id,
         "role": role,
-        "created_at": datetime.utcnow().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     return token
 

@@ -86,14 +86,18 @@ class ProductCatalogTests(unittest.TestCase):
     )
 
     def test_total_product_count(self):
-        row = fetch_one("SELECT COUNT(*) AS count FROM product_catalog")
+        row = fetch_one(
+            "SELECT COUNT(*) AS count FROM product_catalog "
+            "WHERE id NOT LIKE 'prod_test_%'"
+        )
         self.assertEqual(row["count"], 300)
 
     def test_50_per_category(self):
         for category in self.categories:
             with self.subTest(category=category):
                 row = fetch_one(
-                    "SELECT COUNT(*) AS count FROM product_catalog WHERE category = ?",
+                    "SELECT COUNT(*) AS count FROM product_catalog "
+                    "WHERE category = ? AND id NOT LIKE 'prod_test_%'",
                     (category,),
                 )
                 self.assertEqual(row["count"], 50)

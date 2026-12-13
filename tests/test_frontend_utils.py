@@ -174,7 +174,7 @@ class SessionHelperTests(unittest.TestCase):
 
     def test_set_user_initializes_session_start_time(self):
         with patch.object(session, "datetime") as mocked_datetime:
-            mocked_datetime.utcnow.return_value.isoformat.return_value = "started"
+            mocked_datetime.now.return_value.isoformat.return_value = "started"
 
             session.set_user("tok", "C000001", "customer", "Alice")
 
@@ -242,7 +242,7 @@ class SessionHelperTests(unittest.TestCase):
         session.st.session_state[session.WORKFLOW_TIMELINE] = [{"event": "started"}]
 
         with patch.object(session, "datetime") as mocked_datetime:
-            mocked_datetime.utcnow.return_value.isoformat.return_value = "next"
+            mocked_datetime.now.return_value.isoformat.return_value = "next"
             session.init_new_chat_session()
 
         self.assertEqual(

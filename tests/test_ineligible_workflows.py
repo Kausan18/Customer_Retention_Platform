@@ -24,8 +24,9 @@ from app.agents import exchange_workflow, refund_workflow
         ("ALREADY_REFUNDED", "This order has already been fully refunded."),
         (
             "NO_RETURN_FOUND",
-            "We haven't received a return request for this order yet. "
-            "Please initiate a return first.",
+            "We don't have a return on record for this order yet. "
+            "Please contact our support team so they can arrange the return "
+            "before a refund can be processed.",
         ),
         (
             "RETURN_NOT_RECEIVED",
@@ -61,8 +62,12 @@ def test_refund_ineligibility_returns_customer_message_and_resolves_ticket(
     ):
         refund_workflow.update_ticket_node(state)
 
-    update_ticket.assert_called_once_with(
-        "ticket_refund", "resolved", message, "customer_1"
+    update_ticket.assert_called_once()
+    assert update_ticket.call_args.args[:4] == (
+        "ticket_refund",
+        "resolved",
+        message,
+        "customer_1",
     )
 
 
@@ -115,8 +120,12 @@ def test_exchange_ineligibility_returns_customer_message_and_resolves_ticket(
     ):
         exchange_workflow.update_ticket_node(state)
 
-    update_ticket.assert_called_once_with(
-        "ticket_exchange", "resolved", message, "customer_1"
+    update_ticket.assert_called_once()
+    assert update_ticket.call_args.args[:4] == (
+        "ticket_exchange",
+        "resolved",
+        message,
+        "customer_1",
     )
 
 

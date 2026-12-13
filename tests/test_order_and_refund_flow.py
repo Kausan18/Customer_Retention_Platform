@@ -148,9 +148,10 @@ class AuthenticatedAPITestCase(unittest.TestCase):
 class OrderPlacementGraphTests(AuthenticatedAPITestCase):
     @staticmethod
     def _mock_order_placement_llm(prompt):
-        if "Available products (do not invent any product not in this list):" in prompt:
+        if "Available products (present ALL of these, in this exact order" in prompt:
             offered = prompt.split(
-                "Available products (do not invent any product not in this list):\n",
+                "Available products (present ALL of these, in this exact order "
+                "— do not omit any, do not add any):\n",
                 1,
             )[1].split("\n\n[TASK]", 1)[0]
             products = json.loads(offered)[:3]

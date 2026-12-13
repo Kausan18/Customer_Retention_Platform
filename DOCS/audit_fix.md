@@ -62,42 +62,51 @@ pytest tests/test_agent_router.py tests/test_router.py tests/test_guardrails.py 
 
 ---
 
-## Day 2 — IN PROGRESS
+## Session 17 — V1 Fix Sprint Day 2 (COMPLETED ✅)
 
-**Target findings:** F-2, F-7, F-4, F-5, F-3
+**F-2 FIXED** — `app/agents/order_placement.py` `present_options_node`
+Products sliced to `[:3]` deterministically in code (was `[:5]` with an advisory
+"up to 3" left to the LLM in the prompt). Prompt reworded to "present ALL of
+these, in this exact order — do not omit any, do not add any". Added a
+zero-products validation after the existing product-ID membership check.
 
-### F-2 — `present_options_node` product count left to LLM
-**File:** `app/agents/order_placement.py`
-**What:** `products = state["catalog_results"][:5]` then prompt says "present up to 3 of the most relevant" — the count is advisory, not enforced. LLM can return 1 result for a category with many matches ("toys → 1 result" bug).
-**Fix:** Slice deterministically to 3 in code (`top_products = catalog_results[:3]`), pass only those 3 to the prompt, validate count on the response.
+**F-7 FIXED** — `app/tools/catalog_tools.py` `search_catalog`
+Category-name fallback query now gated behind
+`if not products and query and not category:`. Previously ran even when the
+caller supplied `category=`, silently ignoring it and searching all categories.
 
-### F-7 — `search_catalog` category fallback ignores applied filter
-**File:** `app/tools/catalog_tools.py`
-**What:** When a caller supplies `category=` and no keyword matches exist within that category, `search_catalog` runs a second broader query ignoring the category filter — returns results from the wrong category.
-**Fix:** Only run the broader fallback query when the caller did NOT supply `category=`. Empty result within a specified category is a legitimate empty result.
+**F-4 FIXED** — `app/tools/ticket_tools.py` `update_ticket`
+Now calls `ground_response()` (via a `GroundingContext` built from
+`customer_id` + optional `tool_results`) before the DB write. On `BLOCK`, the
+note is replaced with a safe fallback and a `response_grounding_blocked` audit
+event is logged (`json.dumps` payload). Signature extended with optional
+`tool_results: dict | None = None` and `run_id: str | None = None` — backward
+compatible; callers that don't pass them still work but get weaker grounding
+(foreign-customer-ID check only, no amount/payment checks).
 
-### F-4 — `response_grounder` fully unwired
-**Files:** `app/guardrails/response_grounder.py` (no change), `app/tools/ticket_tools.py` (wire-in point)
-**What:** `ground_response()` exists, is correctly implemented, is unit-tested, but is called nowhere in production. Every graph's terminal node calls `update_ticket()` — that's the single correct choke point.
-**Fix:** Call `ground_response()` inside `update_ticket()` before the DB write for any call that includes a customer-facing note/summary.
+**F-5 FIXED** — `app/agents/refund_workflow.py` + `app/agents/exchange_workflow.py`,
+`explain_ineligible_node` in both
+After building the message from the `error_code` dict, appends
+`(See {document}:{section}.)` from `state["policy_passages"][0]` when
+non-empty. No new LLM call — deterministic string append only.
 
-### F-5 — Ineligible branch never cites retrieved policy
-**Files:** `app/agents/refund_workflow.py`, `app/agents/exchange_workflow.py`
-**What:** `explain_ineligible_node()` in both graphs returns hardcoded strings keyed by `error_code`, never reading `state["policy_passages"]` even though `retrieve_policy_node` already populated it.
-**Fix:** Append `f" (See {policy_passages[0]['document']}:{policy_passages[0]['section']}.)"` to the existing hardcoded string when `policy_passages` is non-empty. No new LLM call.
+**F-3 FIXED** — `app/agents/refund_workflow.py` `explain_ineligible_node`
+`NO_RETURN_FOUND` message reworded from "Please initiate a return first"
+(promised a flow that doesn't exist) to directing the customer to contact
+support to arrange the return.
 
-### F-3 — `NO_RETURN_FOUND` tells customer to do something the system can't do
-**File:** `app/agents/refund_workflow.py`
-**What:** The `NO_RETURN_FOUND` error message says "Please initiate a return first" but there is no return-initiation workflow in V1.
-**Fix:** Reword to "A return must be received and inspected before a refund can be issued. Please contact support to arrange a return." No false promises.
+**Follow-on fix (not in original Audit.md list, required by F-4):**
+`update_ticket_node` and `handle_error_node` in BOTH `refund_workflow.py` and
+`exchange_workflow.py` updated to pass `run_id=state["run_id"]` on every
+`update_ticket()` call; `update_ticket_node` in both also passes
+`tool_results={"payment": ..., "order": ...}` so the grounder has real data
+for refund/exchange confirmation checks. Without this, F-4's wiring would've
+silently gotten `run_id=None` and empty `tool_results` on the two financial
+workflows — the ones where grounding matters most.
 
-### Day 2 checkpoint (target)
-```powershell
-pytest tests/test_agent_router.py tests/test_router.py tests/test_guardrails.py tests/test_auth_sessions.py -v
-```
-Plus: manual test — submit a refund request for an ineligible order, verify the response includes a policy citation (document + section). Submit a request where the return hasn't been received, verify the response doesn't promise a return workflow.
-
----
+**Day 2 checkpoint:**
+43/43 passed. 6 warnings — same `datetime.utcnow()` deprecation as Day 1,
+still deferred to Day 3 (F-12).
 
 ## Day 3 — PLANNED
 
@@ -134,3 +143,64 @@ Plus: append Session 16 entry to `build_log.md`.
 - `datetime.utcnow()` in `frontend/utils/session.py` (Streamlit file, being replaced by Next.js)
 - GR-07/GR-08/GR-09 end-to-end coverage (requires injectable LLM interface)
 - Server-Sent Events for run status polling
+
+
+## Day 3 — COMPLETED ✅
+
+**Date:** 2026-12-13
+**Result:** All Day 3 targets closed. Full re-verification of all 16
+Audit.md findings against current source — see build_log.md Session 18
+for the complete verification table and four additional bugs found
+during this day's work.
+
+### F-8 — Integration test separation
+Moved `test_cart_continuation.py` and `test_refund_eligibility_routing.py`
+to `tests/integration/`, fixed port 8080→8000, added `pytest.mark.integration`
+markers, configured `pyproject.toml` default exclusion. Wrote
+`tests/integration/test_cross_work_flow_session.py` — the actual missing
+"workflows interleaved in one session" test.
+
+### F-12 — Hygiene
+`datetime.utcnow()` → `datetime.now(timezone.utc)` in `app/auth/session.py`
+and `frontend/utils/session.py`. Deleted genuinely-empty `test_tools.py`/
+`test_workflows.py`. Renamed `test_eligibility.py` → `scripts/check_eligibility.py`
+(it was a CLI tool, not a test suite — the `test_` filename was hiding that).
+
+### Regression caught: F-1 pattern reappeared
+`chat.py`'s `AWAITING_CONFIRMATION` block had an unconditional `return`
+outside the `_is_order_selection_reply` gate again — identical bug shape
+to the original F-1, reintroduced sometime between Day 1 and Day 3. Fixed
+by moving `return` inside the gate. This is why Day 3 did a full
+re-verification pass instead of trusting prior-session notes — see
+build_log.md Session 18.
+
+### F-10 extended
+`_CART_ADDITION_KEYWORDS` was dead (defined, never referenced). Wired into
+`_is_order_selection_reply` via `_matches_any`.
+
+### Bugs found during Day 3, not in original 16
+1. Gemini `.env` not loaded in bare pytest processes that don't import
+   `app.main` — fixed via `conftest.py` calling `load_environment()`.
+2. FK constraint ordering missing in two test cleanup fixtures — fixed
+   with the same approvals→action_proposals→workflow_runs→tickets delete
+   chain already proven in `test_response_chain.py`.
+3. `OrderConfirmationOutput.clarification_message` rejected Gemini's
+   non-deterministic `null` return — real latent production bug (not test
+   flakiness), fixed with a `mode="before"` validator coercing `None`→`""`.
+   Verified across 4 consecutive integration runs since the bug is
+   probabilistic.
+4. `test_schema_redesign.py` catalog counts didn't exclude
+   `scripts/seed_test_customers.py`'s fixture products — fixed with
+   `NOT LIKE 'prod_test_%'` filter on both count queries.
+
+### Day 3 checkpoint result
+
+Unit suite: all green
+Integration suite: 6 passed, 0 failed (4 consecutive runs)
+
+
+### All 16 Audit.md findings: resolved or deferred
+F-1 through F-8, F-10 through F-12, F-15, F-16 — resolved.
+F-9 — explicitly deferred to V2 (full conversation-session layer), per plan.
+
+**V1 Fix Sprint: closed. Zero open blockers. Proceeding to V2 backend.**

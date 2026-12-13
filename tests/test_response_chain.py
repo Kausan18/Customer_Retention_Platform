@@ -603,36 +603,50 @@ class TestOrderPlacementChain(ResponseChainTestCase):
             "final_response": None,
         }
 
-        cfg = {"configurable": {"thread_id": thread_id}}
+        with mock.patch(
+            "app.agents.order_placement.search_catalog",
+            return_value={
+                "success": True,
+                "products": [
+                    {
+                        "product_id": "prod_test_e1",
+                        "name": "Sony WH-1000XM5 Headphones",
+                        "category": "Electronics",
+                        "price_minor": 2999900,
+                    }
+                ],
+            },
+        ):
+            cfg = {"configurable": {"thread_id": thread_id}}
 
-        # Phase 1: present_options_node expects CatalogSearchOutput
-        self._gemini_mocks["order_placement"].return_value = json.dumps({
-            "products": [
-                {
-                    "product_id": "prod_test_e1",
-                    "name": "Sony WH-1000XM5 Headphones",
-                    "category": "Electronics",
-                    "price_minor": 2999900,
-                    "price_display": "29,999"
-                }
-            ],
-            "message": "Here are the wireless headphones we have available."
-        })
-        result = order_placement_graph.invoke(initial_state, config=cfg)
-        run_status = _get_run_status(run_id)
-
-        if run_status == "paused":
-            # Phase 2: validate_selection_node expects OrderConfirmationOutput
+            # Phase 1: present_options_node expects CatalogSearchOutput
             self._gemini_mocks["order_placement"].return_value = json.dumps({
-                "selected_product_id": "prod_test_e1",
-                "quantity": 1,
-                "clarification_message": "",
-                "needs_clarification": False
+                "products": [
+                    {
+                        "product_id": "prod_test_e1",
+                        "name": "Sony WH-1000XM5 Headphones",
+                        "category": "Electronics",
+                        "price_minor": 2999900,
+                        "price_display": "29,999"
+                    }
+                ],
+                "message": "Here are the wireless headphones we have available."
             })
-            order_placement_graph.invoke(
-                Command(resume="I'll take the first option"),
-                config=cfg,
-            )
-            self.assert_response_chain(ticket_id, run_id, expected_run_status="completed")
-        else:
-            self.assert_response_chain(ticket_id, run_id)
+            result = order_placement_graph.invoke(initial_state, config=cfg)
+            run_status = _get_run_status(run_id)
+
+            if run_status == "paused":
+                # Phase 2: validate_selection_node expects OrderConfirmationOutput
+                self._gemini_mocks["order_placement"].return_value = json.dumps({
+                    "selected_product_id": "prod_test_e1",
+                    "quantity": 1,
+                    "clarification_message": "",
+                    "needs_clarification": False
+                })
+                order_placement_graph.invoke(
+                    Command(resume="I'll take the first option"),
+                    config=cfg,
+                )
+                self.assert_response_chain(ticket_id, run_id, expected_run_status="completed")
+            else:
+                self.assert_response_chain(ticket_id, run_id)

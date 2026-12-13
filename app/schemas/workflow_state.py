@@ -52,11 +52,21 @@ class OrderConfirmationOutput(BaseModel):
     """
     Output schema for validate_selection_node. selected_product_id is
     cross-checked against offered_product_ids before returning a cart item.
+
+    clarification_message uses mode="before" to normalize Gemini's
+    non-deterministic null return (observed even when needs_clarification
+    is correctly false) to an empty string, so a harmless None from the
+    model never fails the whole node.
     """
     selected_product_id: Optional[str] = None
     quantity: int = 1
-    clarification_message: str
+    clarification_message: str = ""
     needs_clarification: bool = False
+
+    @field_validator("clarification_message", mode="before")
+    @classmethod
+    def normalize_clarification_message(cls, v):
+        return "" if v is None else v
 
     @field_validator("quantity")
     @classmethod
